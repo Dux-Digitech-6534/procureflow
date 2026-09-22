@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { useFrappeCreateDoc, useFrappeGetCall, useFrappeGetDocList } from 'frappe-react-sdk';
+import { useFrappeCreateDoc, useFrappeGetCall, useFrappeGetDocList, useFrappePostCall } from 'frappe-react-sdk';
 import { API } from '../lib/api';
 import { Card, CHead, EmptyMsg, Modal } from '../components/ui';
 import { Field, SearchSelect, SelectInput, TextInput } from '../components/form';
-import type { IconName } from '../components/Icon';
+import { Icon, type IconName } from '../components/Icon';
 import { useToast } from '../components/Toast';
 import { parseServerError } from '../lib/format';
 
@@ -26,6 +26,67 @@ function newAction(canCreate: boolean, open: () => void) {
 	);
 }
 
+/** Row-level delete action: a small icon button that opens a confirm modal, then
+ * calls the permission-checked `delete_master` endpoint. Blocked server-side
+ * (with a clear message) if the record is still linked to other documents. */
+function DeleteMasterButton({
+	doctype,
+	name,
+	label,
+	onDeleted,
+}: {
+	doctype: string;
+	name: string;
+	label: string;
+	onDeleted: () => void;
+}) {
+	const { call: deleteMaster, loading } = useFrappePostCall<{ message: unknown }>(API.deleteMaster);
+	const toast = useToast();
+	const [confirm, setConfirm] = useState(false);
+	const [err, setErr] = useState('');
+
+	async function doDelete() {
+		setErr('');
+		try {
+			await deleteMaster({ doctype, name });
+			toast.success(`${label} deleted`);
+			setConfirm(false);
+			onDeleted();
+		} catch (e) {
+			setErr(parseServerError(e));
+		}
+	}
+
+	return (
+		<>
+			<button
+				className="xbtn"
+				title={`Delete ${label.toLowerCase()}`}
+				aria-label={`Delete ${label.toLowerCase()}`}
+				onClick={() => { setErr(''); setConfirm(true); }}
+			>
+				<Icon name="close" size={13} />
+			</button>
+			{confirm && (
+				<Modal title={`Delete ${label.toLowerCase()}`} icon="warning" onClose={() => setConfirm(false)}>
+					<div style={{ padding: '14px 18px', fontSize: 13.5, color: 'var(--fg-2)', lineHeight: 1.55 }}>
+						Delete <b>{name}</b>? This cannot be undone. If it's still used on any material request,
+						purchase order or receipt, the delete will be blocked instead.
+					</div>
+					<div className="formfoot">
+						{err && <span className="ferr">{err}</span>}
+						<span className="spacer" />
+						<button className="btn" onClick={() => setConfirm(false)}>Keep it</button>
+						<button className="btn danger" disabled={loading} onClick={() => void doDelete()}>
+							{loading ? 'Deleting…' : 'Delete'}
+						</button>
+					</div>
+				</Modal>
+			)}
+		</>
+	);
+}
+
 /* ------------------------- Generic single-field master ---------------------- */
 
 function SimpleMaster({
@@ -37,6 +98,7 @@ function SimpleMaster({
 	listField,
 	placeholder,
 	canCreate,
+	canDelete,
 }: {
 	doctype: string;
 	icon: IconName;
@@ -46,6 +108,7 @@ function SimpleMaster({
 	listField?: string;
 	placeholder: string;
 	canCreate: boolean;
+	canDelete: boolean;
 }) {
 	const lf = listField ?? field;
 	const { data, mutate } = useFrappeGetDocList<Row>(doctype, {
@@ -87,10 +150,17 @@ function SimpleMaster({
 			) : (
 				<div className="tablescroll">
 					<table>
-						<thead><tr><th>{noun}</th></tr></thead>
+						<thead><tr><th>{noun}</th>{canDelete && <th style={{ width: 40 }} />}</tr></thead>
 						<tbody>
 							{rows.map((r) => (
-								<tr key={r.name}><td className="c1">{String(r[lf] ?? r.name)}</td></tr>
+								<tr key={r.name}>
+									<td className="c1">{String(r[lf] ?? r.name)}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype={doctype} name={r.name} label={noun} onDeleted={mutate} />
+										</td>
+									)}
+								</tr>
 							))}
 						</tbody>
 					</table>
@@ -121,7 +191,7 @@ function SimpleMaster({
 
 /* -------------------------------- Sub-category ------------------------------ */
 
-function SubCategoryPanel({ canCreate }: { canCreate: boolean }) {
+function SubCategoryPanel({ canCreate, canDelete }: { canCreate: boolean; canDelete: boolean }) {
 	const { data, mutate } = useFrappeGetDocList<Row>('Material Sub Category', {
 		fields: ['name', 'sub_category_name', 'material_category'],
 		orderBy: { field: 'modified', order: 'desc' },
@@ -158,12 +228,17 @@ function SubCategoryPanel({ canCreate }: { canCreate: boolean }) {
 			) : (
 				<div className="tablescroll">
 					<table>
-						<thead><tr><th>Sub-category</th><th>Category</th></tr></thead>
+						<thead><tr><th>Sub-category</th><th>Category</th>{canDelete && <th style={{ width: 40 }} />}</tr></thead>
 						<tbody>
 							{rows.map((r) => (
 								<tr key={r.name}>
 									<td className="c1">{String(r.sub_category_name ?? r.name)}</td>
 									<td className="dim">{String(r.material_category ?? '—')}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype="Material Sub Category" name={r.name} label="sub-category" onDeleted={mutate} />
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>
@@ -196,7 +271,7 @@ function SubCategoryPanel({ canCreate }: { canCreate: boolean }) {
 
 /* ---------------------------------- Projects -------------------------------- */
 
-function ProjectPanel({ canCreate }: { canCreate: boolean }) {
+function ProjectPanel({ canCreate, canDelete }: { canCreate: boolean; canDelete: boolean }) {
 	const { data, mutate } = useFrappeGetDocList<Row>('Project Master', {
 		fields: ['name', 'project_name', 'company_name', 'store_name'],
 		orderBy: { field: 'modified', order: 'desc' },
@@ -238,13 +313,18 @@ function ProjectPanel({ canCreate }: { canCreate: boolean }) {
 			) : (
 				<div className="tablescroll">
 					<table>
-						<thead><tr><th>Project</th><th>Company</th><th>Store</th></tr></thead>
+						<thead><tr><th>Project</th><th>Company</th><th>Store</th>{canDelete && <th style={{ width: 40 }} />}</tr></thead>
 						<tbody>
 							{rows.map((r) => (
 								<tr key={r.name}>
 									<td className="c1">{String(r.project_name ?? r.name)}</td>
 									<td className="dim">{String(r.company_name ?? '—')}</td>
 									<td className="dim">{String(r.store_name ?? '—')}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype="Project Master" name={r.name} label="project" onDeleted={mutate} />
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>
@@ -282,7 +362,7 @@ function ProjectPanel({ canCreate }: { canCreate: boolean }) {
 
 /* ----------------------------- Stores (Warehouse) --------------------------- */
 
-function StorePanel({ canCreate }: { canCreate: boolean }) {
+function StorePanel({ canCreate, canDelete }: { canCreate: boolean; canDelete: boolean }) {
 	const { data, mutate } = useFrappeGetDocList<Row>('Warehouse', {
 		filters: [['is_group', '=', 0]],
 		fields: ['name', 'warehouse_name', 'company'],
@@ -326,12 +406,17 @@ function StorePanel({ canCreate }: { canCreate: boolean }) {
 			) : (
 				<div className="tablescroll">
 					<table>
-						<thead><tr><th>Store</th><th>Company</th></tr></thead>
+						<thead><tr><th>Store</th><th>Company</th>{canDelete && <th style={{ width: 40 }} />}</tr></thead>
 						<tbody>
 							{rows.map((r) => (
 								<tr key={r.name}>
 									<td className="c1">{String(r.warehouse_name ?? r.name)}</td>
 									<td className="dim">{String(r.company ?? '—')}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype="Warehouse" name={r.name} label="store" onDeleted={mutate} />
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>
@@ -369,7 +454,7 @@ function StorePanel({ canCreate }: { canCreate: boolean }) {
 
 /* --------------------------------- Suppliers -------------------------------- */
 
-function SupplierPanel({ canCreate }: { canCreate: boolean }) {
+function SupplierPanel({ canCreate, canDelete }: { canCreate: boolean; canDelete: boolean }) {
 	const { data, mutate } = useFrappeGetDocList<Row>('Supplier', {
 		fields: ['name', 'supplier_name', 'supplier_group'],
 		orderBy: { field: 'modified', order: 'desc' },
@@ -410,12 +495,17 @@ function SupplierPanel({ canCreate }: { canCreate: boolean }) {
 			) : (
 				<div className="tablescroll">
 					<table>
-						<thead><tr><th>Supplier</th><th>Group</th></tr></thead>
+						<thead><tr><th>Supplier</th><th>Group</th>{canDelete && <th style={{ width: 40 }} />}</tr></thead>
 						<tbody>
 							{rows.map((r) => (
 								<tr key={r.name}>
 									<td className="c1">{String(r.supplier_name ?? r.name)}</td>
 									<td className="dim">{String(r.supplier_group ?? '—')}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype="Supplier" name={r.name} label="supplier" onDeleted={mutate} />
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>
@@ -457,7 +547,7 @@ function SupplierPanel({ canCreate }: { canCreate: boolean }) {
 // parent group and cannot be assigned to an item.)
 const DEFAULT_ITEM_GROUP = 'Raw Material';
 
-function ItemPanel({ canCreate }: { canCreate: boolean }) {
+function ItemPanel({ canCreate, canDelete }: { canCreate: boolean; canDelete: boolean }) {
 	const { data, mutate } = useFrappeGetDocList<Row>('Item', {
 		fields: ['name', 'item_name', 'item_group', 'stock_uom', 'custom_category', 'custom_sub_category'],
 		orderBy: { field: 'modified', order: 'desc' },
@@ -486,7 +576,7 @@ function ItemPanel({ canCreate }: { canCreate: boolean }) {
 				<div className="tablescroll">
 					<table>
 						<thead>
-							<tr><th>Item</th><th>Category</th><th>Sub-category</th><th>UOM</th></tr>
+							<tr><th>Item</th><th>Category</th><th>Sub-category</th><th>UOM</th>{canDelete && <th style={{ width: 40 }} />}</tr>
 						</thead>
 						<tbody>
 							{rows.map((r) => (
@@ -498,6 +588,11 @@ function ItemPanel({ canCreate }: { canCreate: boolean }) {
 									<td className="dim">{String(r.custom_category ?? '—')}</td>
 									<td className="dim">{String(r.custom_sub_category ?? '—')}</td>
 									<td className="dim">{String(r.stock_uom ?? '—')}</td>
+									{canDelete && (
+										<td style={{ textAlign: 'right' }}>
+											<DeleteMasterButton doctype="Item" name={r.name} label="item" onDeleted={mutate} />
+										</td>
+									)}
 								</tr>
 							))}
 						</tbody>
@@ -607,10 +702,13 @@ function ItemModal({
 
 export function Settings() {
 	const { data, isLoading } = useFrappeGetCall<{ message: Record<string, boolean> }>(API.settingsCanCreate, {});
+	const del = useFrappeGetCall<{ message: Record<string, boolean> }>(API.settingsCanDelete, {});
 	const can = data?.message ?? {};
+	const canDel = del.data?.message ?? {};
 	// Fail safe: keep panels read-only until perms are known, so we never flash a
-	// "New" action the user can't actually use.
+	// "New"/delete action the user can't actually use.
 	const allow = (dt: string) => !isLoading && can[dt] === true;
+	const allowDelete = (dt: string) => !del.isLoading && canDel[dt] === true;
 
 	return (
 		<main>
@@ -621,14 +719,14 @@ export function Settings() {
 			<div className="sub">Add the masters used across material requests, purchase orders and receipts.</div>
 
 			<div className="stack" style={{ marginTop: 22 }}>
-				<SupplierPanel canCreate={allow('Supplier')} />
-				<ItemPanel canCreate={allow('Item')} />
-				<ProjectPanel canCreate={allow('Project Master')} />
-				<SimpleMaster doctype="Company Master" icon="building" title="Companies" noun="Company" field="company_name" placeholder="e.g. Pushpa Construction" canCreate={allow('Company Master')} />
-				<SimpleMaster doctype="Material Category" icon="layers" title="Categories" noun="Category" field="category_name" placeholder="e.g. Plumbing" canCreate={allow('Material Category')} />
-				<SubCategoryPanel canCreate={allow('Material Sub Category')} />
-				<StorePanel canCreate={allow('Warehouse')} />
-				<SimpleMaster doctype="UOM" icon="cube" title="Units" noun="Unit" field="uom_name" placeholder="e.g. Box" canCreate={allow('UOM')} />
+				<SupplierPanel canCreate={allow('Supplier')} canDelete={allowDelete('Supplier')} />
+				<ItemPanel canCreate={allow('Item')} canDelete={allowDelete('Item')} />
+				<ProjectPanel canCreate={allow('Project Master')} canDelete={allowDelete('Project Master')} />
+				<SimpleMaster doctype="Company Master" icon="building" title="Companies" noun="Company" field="company_name" placeholder="e.g. Pushpa Construction" canCreate={allow('Company Master')} canDelete={allowDelete('Company Master')} />
+				<SimpleMaster doctype="Material Category" icon="layers" title="Categories" noun="Category" field="category_name" placeholder="e.g. Plumbing" canCreate={allow('Material Category')} canDelete={allowDelete('Material Category')} />
+				<SubCategoryPanel canCreate={allow('Material Sub Category')} canDelete={allowDelete('Material Sub Category')} />
+				<StorePanel canCreate={allow('Warehouse')} canDelete={allowDelete('Warehouse')} />
+				<SimpleMaster doctype="UOM" icon="cube" title="Units" noun="Unit" field="uom_name" placeholder="e.g. Box" canCreate={allow('UOM')} canDelete={allowDelete('UOM')} />
 			</div>
 
 			<footer>

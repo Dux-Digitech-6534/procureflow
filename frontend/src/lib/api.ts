@@ -28,6 +28,8 @@ export const API = {
 	paymentDetail: 'procureflow.react_api.payment_detail',
 	docLinks: 'procureflow.react_api.doc_links',
 	settingsCanCreate: 'procureflow.react_api.settings_can_create',
+	settingsCanDelete: 'procureflow.react_api.settings_can_delete',
+	deleteMaster: 'procureflow.react_api.delete_master',
 } as const;
 
 export interface ProjectOption {
@@ -187,6 +189,12 @@ export interface SupplierOption {
 	supplier_name: string;
 }
 
+export interface ReceiverOption {
+	user: string;
+	full_name: string;
+	mobile_no: string;
+}
+
 export interface PoContext {
 	company: string;
 	suppliers: SupplierOption[];
@@ -194,6 +202,8 @@ export interface PoContext {
 	projects: ProjectOption[];
 	tax_types: string[];
 	today: string;
+	default_terms: string;
+	receivers: ReceiverOption[];
 }
 
 export interface ApprovedMr {
@@ -257,6 +267,14 @@ export interface PoTaxRow {
 	amount: number;
 }
 
+export type AdditionalChargeType = 'Freight' | 'Labour';
+
+export interface PoAdditionalCharge {
+	charge_type: AdditionalChargeType | '';
+	amount: number;
+	remark: string | null;
+}
+
 export interface PoDetail extends DocActionState {
 	name: string;
 	supplier: string;
@@ -266,6 +284,10 @@ export interface PoDetail extends DocActionState {
 	company: string | null;
 	tax_type: string | null;
 	remark: string | null;
+	receiver: string | null;
+	receiver_name: string | null;
+	receiver_mobile: string | null;
+	additional_charges: PoAdditionalCharge[];
 	schedule_date: string | null;
 	workflow_state: string | null;
 	status: string | null;

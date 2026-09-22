@@ -4,6 +4,7 @@ import { useFrappeGetCall, useFrappePostCall } from 'frappe-react-sdk';
 import {
 	API,
 	poDisplayStatus,
+	type AdditionalChargeType,
 	type ApprovedMr,
 	type ItemOption,
 	type PoContext,
@@ -40,6 +41,14 @@ interface Line {
 	material_request: string | null;
 	material_request_item: string | null;
 }
+
+interface ChargeRow {
+	charge_type: AdditionalChargeType | '';
+	amount: string;
+	remark: string;
+}
+
+const CHARGE_TYPES: AdditionalChargeType[] = ['Freight', 'Labour'];
 
 const num = (s: string | number | null | undefined) => Number(s) || 0;
 const round = (n: number, d = 2) => {
@@ -89,6 +98,8 @@ export function NewPurchaseOrder() {
 	const [taxType, setTaxType] = useState('');
 	const [requiredBy, setRequiredBy] = useState('');
 	const [remark, setRemark] = useState('');
+	const [receiver, setReceiver] = useState('');
+	const [charges, setCharges] = useState<ChargeRow[]>([]);
 	const [lines, setLines] = useState<Line[]>([]);
 	const [err, setErr] = useState('');
 	const [seeded, setSeeded] = useState(false);
@@ -119,6 +130,14 @@ export function NewPurchaseOrder() {
 			setTaxType(detail.tax_type ?? '');
 			setRequiredBy(detail.schedule_date ?? '');
 			setRemark(detail.remark ?? '');
+			setReceiver(detail.receiver ?? '');
+			setCharges(
+				detail.additional_charges.map((c) => ({
+					charge_type: c.charge_type,
+					amount: String(c.amount ?? ''),
+					remark: c.remark ?? '',
+				})),
+			);
 			setLines(
 				detail.items.map((it) => ({
 					item_code: it.item_code,
@@ -257,10 +276,31 @@ export function NewPurchaseOrder() {
 		setLines((ls) => ls.filter((_, idx) => idx !== i));
 	}
 
+	function addCharge() {
+		setCharges((cs) => [...cs, { charge_type: '', amount: '', remark: '' }]);
+	}
+	function setCharge(i: number, patch: Partial<ChargeRow>) {
+		setCharges((cs) => cs.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
+	}
+	function removeCharge(i: number) {
+		setCharges((cs) => cs.filter((_, idx) => idx !== i));
+	}
+
 	const isNoGst = taxType === NONE;
 	const net = lines.reduce((s, l) => s + num(l.qty) * num(l.rate), 0);
 	const gstTotal = isNoGst ? 0 : lines.reduce((s, l) => s + (num(l.qty) * num(l.rate) * num(l.gst)) / 100, 0);
-	const grand = net + gstTotal;
+	// Freight/Labour: one or more flat, one-time entries for the whole order —
+	// no GST of their own, summed by type and added straight into the grand
+	// total (mirrors the server's purchase_tax._apply_freight_labour_charges).
+	const chargeTotalsByType = useMemo(() => {
+		const totals: Record<string, number> = { Freight: 0, Labour: 0 };
+		for (const c of charges) {
+			if (c.charge_type) totals[c.charge_type] = (totals[c.charge_type] ?? 0) + num(c.amount);
+		}
+		return totals;
+	}, [charges]);
+	const extraCharges = chargeTotalsByType.Freight + chargeTotalsByType.Labour;
+	const grand = net + gstTotal + extraCharges;
 	// Round-off to whole rupees. For a saved (read-only) PO show the server's
 	// authoritative rounded_total/rounding_adjustment; for an editable/new PO
 	// mirror ERPNext's banker's rounding on the live total.
@@ -291,6 +331,7 @@ export function NewPurchaseOrder() {
 		if (hasGst && !taxType) return setErr('Select the tax type (Intra-State or Inter-State).');
 		if (strict && lines.some((l) => num(l.qty) <= 0 || num(l.rate) <= 0))
 			return setErr('Every line needs a quantity and a rate.');
+		if (strict && !receiver) return setErr('Assign a receiver before placing the order.');
 		try {
 			const payload = {
 				name: id ?? null,
@@ -300,6 +341,10 @@ export function NewPurchaseOrder() {
 				tax_type: taxType || null,
 				schedule_date: requiredBy || null,
 				remark,
+				receiver: receiver || null,
+				additional_charges: charges
+					.filter((c) => c.charge_type && num(c.amount) > 0)
+					.map((c) => ({ charge_type: c.charge_type, amount: num(c.amount), remark: c.remark || null })),
 				submit_for_approval: strict,
 				items: lines.map((l) => ({
 					item_code: l.item_code,
@@ -547,6 +592,23 @@ export function NewPurchaseOrder() {
 						<Field label="Store / warehouse">
 							<input className="inp" disabled value={storeName || '—'} />
 						</Field>
+						<Field
+							label="Receiver"
+							required
+							hint="Who will receive this material on site — only they can make its receipt. Required to place the order (a draft can be saved without it)."
+						>
+							<SearchSelect
+								value={receiver}
+								onChange={setReceiver}
+								disabled={readOnly}
+								placeholder="Select receiver…"
+								options={(ctx?.receivers ?? []).map((r) => ({
+									value: r.user,
+									label: r.full_name || r.user,
+									sub: r.mobile_no || '',
+								}))}
+							/>
+						</Field>
 						<div className="span2">
 							<Field label="Remark">
 								<TextArea value={remark} onChange={setRemark} rows={2} disabled={readOnly} placeholder="Header note…" />
@@ -633,6 +695,60 @@ export function NewPurchaseOrder() {
 							</div>
 						</div>
 					))}
+						<div style={{ padding: '16px 18px 12px', borderTop: lines.length > 0 ? undefined : 'none' }}>
+							<div className="chead" style={{ padding: 0, marginBottom: 8 }}>
+								<Icon name="rupee" size={14} />
+								<span className="ttl" style={{ fontSize: 12.5 }}>Additional charges</span>
+								<span className="cnt">{charges.length}</span>
+							</div>
+							{charges.length === 0 && (
+								<div className="t2" style={{ marginBottom: 10 }}>
+									Freight, labour — one-time charges for the whole order, not per item.
+								</div>
+							)}
+							{charges.map((c, i) => (
+								<div
+									key={i}
+									style={{ display: 'grid', gridTemplateColumns: '150px 150px 1fr 28px', gap: 8, marginBottom: 8, alignItems: 'center' }}
+								>
+									<SelectInput
+										value={c.charge_type}
+										onChange={(v) => setCharge(i, { charge_type: v as AdditionalChargeType })}
+										disabled={readOnly}
+										allowEmpty
+										placeholder="Type…"
+										options={CHARGE_TYPES.map((t) => ({ value: t }))}
+									/>
+									<input
+										className="inp mono"
+										value={c.amount}
+										disabled={readOnly}
+										inputMode="decimal"
+										placeholder="0.00"
+										onChange={(e) => setCharge(i, { amount: e.target.value })}
+									/>
+									<input
+										className="inp"
+										value={c.remark}
+										disabled={readOnly}
+										placeholder="Remark…"
+										onChange={(e) => setCharge(i, { remark: e.target.value })}
+									/>
+									{!readOnly ? (
+										<button className="xbtn" onClick={() => removeCharge(i)} aria-label="Remove charge">
+											<Icon name="close" size={13} />
+										</button>
+									) : (
+										<span />
+									)}
+								</div>
+							))}
+							{!readOnly && (
+								<button className="btn" style={{ marginTop: 2 }} onClick={addCharge}>
+									<Icon name="plus" size={13} /> Add charge
+								</button>
+							)}
+						</div>
 				</section>
 				</div>
 
@@ -659,6 +775,18 @@ export function NewPurchaseOrder() {
 								<span className="v">{fmtMoney(b.v, 'INR')}</span>
 							</div>
 						))}
+						{chargeTotalsByType.Freight > 0 && (
+							<div className="taxrow">
+								<span className="k">Freight charges</span>
+								<span className="v">{fmtMoney(chargeTotalsByType.Freight, 'INR')}</span>
+							</div>
+						)}
+						{chargeTotalsByType.Labour > 0 && (
+							<div className="taxrow">
+								<span className="k">Labour charges</span>
+								<span className="v">{fmtMoney(chargeTotalsByType.Labour, 'INR')}</span>
+							</div>
+						)}
 						{Math.abs(roundOff) >= 0.005 && (
 							<div className="taxrow">
 								<span className="k">Round-off</span>

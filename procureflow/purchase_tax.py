@@ -32,6 +32,15 @@ GST_ACCOUNT_DEFS = (
     ("igst", "Procureflow IGST"),
 )
 
+# Freight/Labour: flat, one-time ORDER charges (not per-line, no GST of their
+# own), entered below the items table. Added as plain "Actual" rows in the same
+# Purchase Taxes and Charges table so they fold into grand_total for free —
+# advance payments, payment tracking and reports all just read grand_total.
+FREIGHT_LABOUR_ACCOUNT_DEFS = (
+    ("freight", "Freight and Forwarding Charges"),
+    ("labour", "Labour Charges"),
+)
+
 
 # ---------------------------------------------------------------------------
 # Tax accounts (labels for the auto-filled tax rows; no accounting is posted)
@@ -103,6 +112,64 @@ def _get_tax_parent_account(company, abbr):
         {"company": company, "is_group": 1, "root_type": "Liability", "parent_account": ["in", ["", None]]},
         "name",
     )
+
+
+def _get_expense_parent_account(company, abbr):
+    candidate = "Indirect Expenses - {0}".format(abbr)
+    if frappe.db.exists("Account", candidate):
+        return candidate
+    return frappe.db.get_value(
+        "Account",
+        {"company": company, "is_group": 1, "root_type": "Expense"},
+        "name",
+    )
+
+
+def _freight_labour_account_names(company):
+    """Expected account names only — no creation. Safe to call from the receipt
+    side, where if a row for one of these exists at all its account must
+    already have been created (by ensure_freight_labour_accounts, below)."""
+    if not company:
+        return set()
+    abbr = _company_abbr(company)
+    return {"{0} - {1}".format(name, abbr) for _key, name in FREIGHT_LABOUR_ACCOUNT_DEFS}
+
+
+@frappe.whitelist()
+def get_freight_labour_accounts(company):
+    """Ensure the freight/labour charge accounts exist and return them by key."""
+    if not company:
+        return {}
+    ensure_freight_labour_accounts(company)
+    abbr = _company_abbr(company)
+    return {key: "{0} - {1}".format(name, abbr) for key, name in FREIGHT_LABOUR_ACCOUNT_DEFS}
+
+
+def ensure_freight_labour_accounts(company):
+    if not company:
+        return
+    abbr = _company_abbr(company)
+    parent = _get_expense_parent_account(company, abbr)
+    if not parent:
+        return
+    for _key, name in FREIGHT_LABOUR_ACCOUNT_DEFS:
+        acc_name = "{0} - {1}".format(name, abbr)
+        if frappe.db.exists("Account", acc_name):
+            continue
+        acc = frappe.get_doc(
+            {
+                "doctype": "Account",
+                "account_name": name,
+                "company": company,
+                "parent_account": parent,
+                "account_type": "Chargeable",
+                "is_group": 0,
+                "root_type": "Expense",
+                "report_type": "Profit and Loss",
+            }
+        )
+        acc.flags.ignore_permissions = True
+        acc.insert(ignore_if_duplicate=True)
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +249,52 @@ def purchase_order_validate(doc, method=None):
         return
     _normalize_item_rates(doc)
     _apply_gst_taxes(doc)
+    _apply_freight_labour_charges(doc)
+
+
+def _apply_freight_labour_charges(doc):
+    """Add/refresh Freight/Labour "Actual" charge rows, summed from the
+    custom_additional_charges child table — several rows of the same type
+    (e.g. two separate Freight entries for two deliveries) are combined into
+    ONE tax row per type, so the printed PO doesn't show duplicate lines.
+    Idempotent: previous freight/labour rows are dropped first, then re-added
+    only for types with a non-zero total, so editing/removing a row on a
+    later save behaves correctly."""
+    company = doc.company
+    if not company:
+        return
+    accounts = get_freight_labour_accounts(company)
+    our_accounts = set(accounts.values())
+    doc.set("taxes", [t for t in doc.get("taxes", []) if t.account_head not in our_accounts])
+    cost_center = frappe.get_cached_value("Company", company, "cost_center")
+
+    totals = {"freight": 0.0, "labour": 0.0}
+    for row in doc.get("custom_additional_charges", []):
+        key = (row.get("charge_type") or "").strip().lower()
+        if key in totals:
+            totals[key] += flt(row.get("amount"))
+
+    def add_charge(key, label, amount):
+        if amount <= 0:
+            return
+        doc.append(
+            "taxes",
+            {
+                "charge_type": "Actual",
+                "account_head": accounts[key],
+                "description": label,
+                "rate": 0,
+                "tax_amount": flt(amount, 2),
+                "category": "Valuation and Total",
+                "add_deduct_tax": "Add",
+                "included_in_print_rate": 0,
+                "cost_center": cost_center,
+            },
+        )
+
+    add_charge("freight", "Freight Charges", totals["freight"])
+    add_charge("labour", "Labour Charges", totals["labour"])
+    _recalculate(doc)
 
 
 def _normalize_item_rates(doc):
@@ -335,3 +448,60 @@ def _apply_gst_taxes(doc):
 def _recalculate(doc):
     if hasattr(doc, "calculate_taxes_and_totals"):
         doc.calculate_taxes_and_totals()
+
+
+# ---------------------------------------------------------------------------
+# Purchase Receipt validate hook — taxes must MIRROR the source Purchase Order
+# ---------------------------------------------------------------------------
+
+def purchase_receipt_validate(doc, method=None):
+    """A receipt's GST must mirror its source PO — never re-derived from masters.
+
+    When a Purchase Receipt is mapped from a PO, ERPNext re-attaches each item's
+    Item Tax Template from the Item master and (with the "Add taxes from item
+    tax template" Accounts Setting) auto-appends those tax rows whenever the
+    mapped taxes table is empty. A no-GST PO therefore produced a receipt WITH
+    GST (client-reported: PO ₹1,000 -> PR ₹1,050). Strip the re-attached
+    templates and any tax-account rows that don't come from the PO's own taxes
+    table, then recalculate so the receipt's grand total follows the PO's tax
+    treatment exactly (PO rows are charge_type "On Net Total", so partial
+    receipts still scale correctly).
+    """
+    if doc.doctype != "Purchase Receipt":
+        return
+
+    source_pos = {i.purchase_order for i in doc.get("items", []) if i.get("purchase_order")}
+    if not source_pos:
+        return  # standalone receipt (not made from a PO) — leave desk behaviour alone
+
+    for item in doc.get("items", []):
+        if item.get("item_tax_template"):
+            item.item_tax_template = None
+        if item.get("item_tax_rate") and item.item_tax_rate not in ("{}", ""):
+            item.item_tax_rate = "{}"
+
+    allowed = set()
+    for po in source_pos:
+        allowed.update(
+            frappe.get_all(
+                "Purchase Taxes and Charges",
+                filters={"parenttype": "Purchase Order", "parent": po},
+                pluck="account_head",
+            )
+        )
+
+    # Freight/Labour are a one-time ORDER cost, entered once on the PO. A PO can
+    # have several receipts — copying the full charge onto every one of them
+    # would overstate what's actually owed against each delivery, so strip
+    # them here regardless of whether they're in the source PO's own taxes.
+    freight_labour_accounts = _freight_labour_account_names(doc.company)
+
+    kept = [
+        t for t in doc.get("taxes", [])
+        if t.account_head not in freight_labour_accounts
+        and (not _is_tax_account(t.account_head) or t.account_head in allowed)
+    ]
+    if len(kept) != len(doc.get("taxes", [])):
+        doc.set("taxes", kept)
+
+    _recalculate(doc)

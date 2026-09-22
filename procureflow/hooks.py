@@ -41,6 +41,15 @@ doctype_list_js = {
 }
 
 
+# Site supervisors only ever see the POs assigned to them as receiver — enforced
+# at the permission layer (lists + single-doc) so it also covers desk/REST.
+permission_query_conditions = {
+    "Purchase Order": "procureflow.api.purchase_order_query_conditions",
+}
+has_permission = {
+    "Purchase Order": "procureflow.api.purchase_order_has_permission",
+}
+
 doc_events = {
     'Purchase Order': {
         'validate': 'procureflow.purchase_tax.purchase_order_validate',
@@ -50,8 +59,37 @@ doc_events = {
         'before_submit': 'procureflow.signature_api.set_purchase_order_company_signature',
     },
     'Purchase Receipt': {
-        'before_save': 'procureflow.api.populate_purchase_receipt_project_company_from_purchase_order'
-    }
+        # A receipt's GST must mirror its source PO — ERPNext otherwise re-applies
+        # the Item master's tax template (no-GST PO was producing a GST receipt).
+        'validate': 'procureflow.purchase_tax.purchase_receipt_validate',
+        'before_save': [
+            'procureflow.api.populate_purchase_receipt_project_company_from_purchase_order',
+            'procureflow.api.stamp_purchase_receipt_attachment_datetimes',
+        ],
+        # Attaching an image to an ALREADY-SUBMITTED receipt goes through
+        # update-after-submit, not before_save — stamp the datetime there too.
+        'before_update_after_submit': [
+            'procureflow.api.stamp_purchase_receipt_attachment_datetimes',
+        ],
+        # Adopt files the user attached BEFORE the first save (they stay pointed
+        # at the temp 'new-purchase-receipt-…' name and would otherwise vanish).
+        'after_insert': [
+            'procureflow.api.adopt_orphan_purchase_receipt_files',
+        ],
+        # A receipt arriving (or being cancelled) changes how the PO's advance
+        # credit is allocated across its receipts — recompute payment status.
+        'on_submit': [
+            'procureflow.advance.recompute_on_pr_change',
+        ],
+        'on_cancel': [
+            'procureflow.advance.recompute_on_pr_change',
+        ],
+    },
+    # Sidebar attachments only insert a File (no receipt save at all) — the only
+    # attach path left on a submitted receipt. Stamp the hidden datetime from here.
+    'File': {
+        'after_insert': 'procureflow.api.stamp_pr_datetime_from_file',
+    },
 }
 
 
@@ -94,6 +132,7 @@ fixtures = [
                 "Purchase Order-custom_company_signature",
                 "Purchase Order-custom_rejection_remark",
                 "Purchase Order-custom_tax_type",
+                "Purchase Order-custom_additional_charges",
                 "Purchase Order Item-custom_remark",
                 "Purchase Order Item-custom_gst_percent",
                 "Purchase Order Item-custom_rate_with_tax",
@@ -108,7 +147,11 @@ fixtures = [
                 "Purchase Receipt-custom_payment_status",
                 "Purchase Receipt-custom_total_paid_amount",
                 "Purchase Receipt-custom_outstanding_amount",
-                "Purchase Receipt Item-custom_remark"
+                "Purchase Receipt Item-custom_remark",
+
+                # Advance payments: a payment entry may link a Purchase Order
+                # (advance) instead of a receipt.
+                "Procureflow Payment Entry-purchase_order"
 
             ]]
         ]
@@ -150,6 +193,27 @@ fixtures = [
             ["name", "=", "Sanskruti PO Print Format"]
         ]
     },
+    # ✅ Notifications (so these don't drift out of git the way the MR-approval
+    # workflow's live `condition` field did — see that incident's notes)
+    {
+        "dt": "Notification",
+        "filters": [
+            ["name", "in", [
+                "Procureflow New Material Request Alert"
+            ]]
+        ]
+    },
+    # ✅ Roles used purely as notification targets (no doctype permissions
+    # attached — assign/unassign a user to control who gets the email, no
+    # code or fixture change needed for that).
+    {
+        "dt": "Role",
+        "filters": [
+            ["name", "in", [
+                "Material Request Notify"
+            ]]
+        ]
+    },
     {
         "dt": "Property Setter",
         "filters": [
@@ -157,7 +221,25 @@ fixtures = [
                 "Purchase Order Item-rate-label",
                 "Purchase Order Item-amount-label",
                 "Purchase Order Item-schedule_date-columns",
-                "Purchase Order Item-rate-columns"
+                "Purchase Order Item-rate-columns",
+
+                # Rate precision bumped to 6dp so a tax-INCLUSIVE per-unit rate
+                # (rate derived = rate_with_tax / (1+gst)) is not collapsed to 2dp
+                # on save. At 2dp, qty * derived-rate drifted from the supplier's
+                # quoted inclusive total (e.g. 6627 x 65 = 4,30,755 came out
+                # 4,30,717) and the entered w/tax rate reappeared as 64.99.
+                "Purchase Order Item-rate-precision",
+                "Purchase Order Item-base_rate-precision",
+                "Purchase Order Item-net_rate-precision",
+                "Purchase Order Item-base_net_rate-precision",
+                "Purchase Receipt Item-rate-precision",
+                "Purchase Receipt Item-base_rate-precision",
+                "Purchase Receipt Item-net_rate-precision",
+                "Purchase Receipt Item-base_net_rate-precision",
+
+                # Advance payments: a Purchase Order advance has no receipt, so
+                # the receipt link must be optional.
+                "Procureflow Payment Entry-purchase_receipt-reqd"
             ]]
         ]
     }
