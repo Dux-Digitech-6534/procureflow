@@ -51,6 +51,8 @@ fixtures = [
                 "Material Request-custom_add_receipt",
                 "Material Request-custom_priority",
                 "Material Request-custom_rejection_remark",
+                "Material Request Item-custom_specification",
+                "Material Request Item-custom_remark"
 
                 # Supplier Quotation
                 "Supplier Quotation-custom_project_name",
@@ -69,6 +71,8 @@ fixtures = [
                 "Purchase Order-custom_authorized_signature",
                 "Purchase Order-custom_company_signature",
                 "Purchase Order-custom_rejection_remark",
+                "Material Request Item-custom_specification",
+                "Material Request Item-custom_remark"
 
                 # Purchase Receipt
                 "Purchase Receipt-custom_add_material",
@@ -79,7 +83,9 @@ fixtures = [
                 "Purchase Receipt-custom_test_company_",
                 "Purchase Receipt-custom_payment_status",
                 "Purchase Receipt-custom_total_paid_amount",
-                "Purchase Receipt-custom_outstanding_amount"
+                "Purchase Receipt-custom_outstanding_amount",
+                "Material Request Item-custom_specification",
+                "Material Request Item-custom_remark"
 
             ]]
         ]

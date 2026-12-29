@@ -2,7 +2,7 @@
  "actions": [],
  "allow_rename": 1,
  "autoname": "naming_series:",
- "creation": "2026-05-26 00:00:00.000000",
+ "creation": "2026-05-26 00:00:00",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
@@ -11,6 +11,7 @@
   "project",
   "company",
   "supplier",
+  "custom_attachment",
   "payment_details_column_break",
   "purchase_receipt",
   "previous_paid_amount",
@@ -18,7 +19,8 @@
   "amount",
   "payment_date",
   "additional_information_section",
-  "remark"
+  "remark",
+  "amended_from"
  ],
  "fields": [
   {
@@ -29,6 +31,7 @@
   {
    "fieldname": "naming_series",
    "fieldtype": "Select",
+   "in_list_view": 1,
    "label": "Series",
    "options": "PFE-.YYYY.-",
    "reqd": 1
@@ -36,23 +39,23 @@
   {
    "fieldname": "project",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "Project",
    "options": "Project Master",
    "reqd": 1
   },
   {
    "fetch_from": "project.company_name",
-   "fetch_if_empty": 0,
    "fieldname": "company",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "Company",
-   "options": "Company Master",
-   "read_only": 1,
-   "reqd": 1
+   "options": "Company Master"
   },
   {
    "fieldname": "supplier",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "Supplier",
    "options": "Supplier",
    "reqd": 1
@@ -102,12 +105,27 @@
    "fieldname": "remark",
    "fieldtype": "Small Text",
    "label": "Remark"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Procureflow Payment Entry",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "custom_attachment",
+   "fieldtype": "Attach Image",
+   "label": "Note Sheet"
   }
  ],
  "grid_page_length": 50,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-05-26 00:00:00.000000",
+ "modified": "2026-06-26 11:18:12.568086",
  "modified_by": "Administrator",
  "module": "Procure Flow",
  "name": "Procureflow Payment Entry",
