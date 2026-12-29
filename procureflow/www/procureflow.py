@@ -4,6 +4,21 @@ import frappe
 
 no_cache = 1
 
+# Paths with NO surviving frontend source (see memory: dux-sanskruti-procureflow-app)
+# — only the original, frozen bundle at public/legacy_bundle/ still renders them.
+# `frontend/src` currently only covers material-requests/purchase-orders/approvals/
+# receipts/payments/settings; the mobile UI (/m/*) AND the desktop Dashboard/Reports
+# pages were built at some point but never committed, so a normal `npm run build`
+# from today's source can't reproduce them. Route these specific paths to the
+# preserved bundle instead of the actively-built one; every other path gets the
+# real, actively-built desktop SPA. See frontend/scripts/copyHtml.mjs for the
+# Jinja branch this flag drives.
+_LEGACY_PATH_PREFIXES = (
+	"/procureflow/m",
+	"/procureflow/dashboard",
+	"/procureflow/reports",
+)
+
 
 def get_context(context):
 	if frappe.session.user == "Guest":
@@ -14,12 +29,11 @@ def get_context(context):
 
 	context.csrf_token = frappe.sessions.get_csrf_token()
 	context.no_cache = 1
-	# The legacy mobile UI has no surviving source (see memory:
-	# dux-sanskruti-procureflow-app) — only a frozen bundle at
-	# public/mobile_legacy/, kept outside the desktop build's outDir so
-	# `npm run build` never wipes it. Served for /procureflow/m and everything
-	# under it; every other path gets the actively-built desktop SPA. See
-	# frontend/scripts/copyHtml.mjs for the Jinja branch this flag drives.
 	path = frappe.local.request.path or ""
-	context.is_legacy_mobile = path == "/procureflow/m" or path.startswith("/procureflow/m/")
+	context.is_legacy_bundle = any(
+		path == prefix or path.startswith(prefix + "/") for prefix in _LEGACY_PATH_PREFIXES
+	)
+	# Mobile pages also get the installable-app manifest + public/pwa/pwa.js
+	# (service worker, push subscription, back-gesture helpers).
+	context.is_mobile_app = path == "/procureflow/m" or path.startswith("/procureflow/m/")
 	return context

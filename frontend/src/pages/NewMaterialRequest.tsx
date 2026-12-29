@@ -48,10 +48,13 @@ export function NewMaterialRequest() {
 		isEdit ? undefined : null,
 	);
 	const detail = detailRes.data?.message;
-	// Editable only as a brand-new request or while still a Draft. Once it's been
-	// sent for approval (Pending Approval / Rejected / Approved) the form is locked
-	// and the workflow actions take over (mirrors the PO page).
-	const editable = isEdit ? !!detail && detail.docstatus === 0 && detail.workflow_state === 'Draft' : true;
+	// Editable as a brand-new request or while still a Draft — and, before approval,
+	// by this project's approver (server sets can_edit for Pending Approval / Rejected).
+	// Workflow actions (Approve / Reject / Reopen / Cancel / Amend / Delete) stay alongside.
+	const isDraft = !isEdit || detail?.workflow_state === 'Draft';
+	const editable = isEdit
+		? !!detail && detail.docstatus === 0 && (detail.workflow_state === 'Draft' || !!detail.can_edit)
+		: true;
 	const readOnly = !editable;
 
 	const [category, setCategory] = useState('');
@@ -203,7 +206,13 @@ export function NewMaterialRequest() {
 			const newName = res.message.name;
 			// Reflect the actual resulting state (a submit the user can't perform
 			// stays a Draft — report it honestly rather than "submitted").
-			toast.success(res.message.workflow_state === 'Pending Approval' ? 'Material request submitted for approval' : 'Draft saved');
+			toast.success(
+				!isDraft
+					? 'Changes saved'
+					: res.message.workflow_state === 'Pending Approval'
+						? 'Material request submitted for approval'
+						: 'Draft saved',
+			);
 			if (pendingFile && !id) {
 				try {
 					await uploadTo(newName, pendingFile);
@@ -251,10 +260,11 @@ export function NewMaterialRequest() {
 					)}
 				</div>
 				<div className="spacer" />
-				{/* New or Draft → Save draft + Submit for approval. Once it leaves Draft
-				    the form is locked and DocLifecycleActions carries the workflow actions
-				    (Approve / Reject / Reopen / Cancel / Amend). */}
-				{editable && (
+				{/* New or Draft → Save draft + Submit for approval. An approver editing a
+				    request that has left Draft only saves changes (its state is kept);
+				    DocLifecycleActions carries the workflow actions
+				    (Approve / Reject / Reopen / Cancel / Amend / Delete). */}
+				{editable && isDraft && (
 					<>
 						<button className="btn" disabled={busy} onClick={() => save(false)}>
 							{saving ? 'Saving…' : 'Save draft'}
@@ -265,6 +275,11 @@ export function NewMaterialRequest() {
 						</button>
 					</>
 				)}
+				{editable && !isDraft && (
+					<button className="btn" disabled={busy} onClick={() => save(false)}>
+						{saving ? 'Saving…' : 'Save changes'}
+					</button>
+				)}
 				{isEdit && detail?.can_create_po && (
 					<button
 						className="btn primary"
@@ -274,14 +289,15 @@ export function NewMaterialRequest() {
 						<Icon name="cube" size={15} /> Create purchase order
 					</button>
 				)}
-				{isEdit && detail && !editable && (
+				{isEdit && detail && (
 					<DocLifecycleActions
 						doctype="Material Request"
 						name={detail.name}
 						noun="request"
-						transitions={detail.transitions}
+						transitions={editable && isDraft ? [] : detail.transitions}
 						canCancel={detail.can_cancel}
 						canAmend={detail.can_amend}
+						canDelete={detail.can_delete}
 						onChanged={() => void detailRes.mutate()}
 						basePath="/material-requests"
 					/>

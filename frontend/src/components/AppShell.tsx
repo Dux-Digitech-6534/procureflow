@@ -34,6 +34,16 @@ function getInitialCollapsed(): boolean {
 
 const linkClass = ({ isActive }: { isActive: boolean }) => (isActive ? 'on' : '');
 
+// Dashboard/Reports have no source in this app (see memory:
+// dux-sanskruti-procureflow-app) — they're served by a preserved legacy
+// bundle, a genuinely SEPARATE app from this one. A <NavLink> would try to
+// client-side route to them within THIS router (landing on the 404
+// Placeholder, since this SPA has no such route) instead of handing off to
+// the other bundle — so these are plain <a> tags, forcing a real page load
+// that lets the server serve the legacy bundle for these two paths.
+const DASHBOARD_HREF = '/procureflow/dashboard';
+const REPORTS_HREF = '/procureflow/reports';
+
 export function AppShell() {
 	const { theme, toggle } = useTheme();
 	const { currentUser } = useFrappeAuth();
@@ -60,12 +70,20 @@ export function AppShell() {
 				</div>
 
 				<nav className="snav">
+						<a href={DASHBOARD_HREF} title={collapsed ? 'Dashboard' : undefined}>
+							<Icon name="layers" size={16} />
+							<span className="lbl">Dashboard</span>
+						</a>
 					{NAV.map((item) => (
 						<NavLink key={item.to} to={item.to} className={linkClass} title={collapsed ? item.label : undefined}>
 							<Icon name={item.icon} size={16} />
 							<span className="lbl">{item.label}</span>
 						</NavLink>
 					))}
+						<a href={REPORTS_HREF} title={collapsed ? 'Reports' : undefined}>
+							<Icon name="file-text-alt" size={16} />
+							<span className="lbl">Reports</span>
+						</a>
 					<div className="push" />
 					<NavLink to="/settings" className={linkClass} title={collapsed ? 'Settings' : undefined}>
 						<Icon name="sliders" size={16} />

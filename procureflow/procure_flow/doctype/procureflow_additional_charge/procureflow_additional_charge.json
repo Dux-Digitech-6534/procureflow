@@ -8,6 +8,7 @@
  "field_order": [
   "charge_type",
   "amount",
+  "gst_percent",
   "remark"
  ],
  "fields": [
@@ -16,7 +17,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Charge Type",
-   "options": "Freight\nLabour",
+   "options": "Freight and Forwarding Charges\nLabour Rate\nOther Charges",
    "reqd": 1
   },
   {
@@ -26,6 +27,13 @@
    "label": "Amount",
    "non_negative": 1,
    "reqd": 1
+  },
+  {
+   "fieldname": "gst_percent",
+   "fieldtype": "Percent",
+   "in_list_view": 1,
+   "label": "GST %",
+   "non_negative": 1
   },
   {
    "fieldname": "remark",

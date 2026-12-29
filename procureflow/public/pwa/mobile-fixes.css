@@ -1,0 +1,31 @@
+/* ProcureFlow mobile layout fixes — loaded after legacy_bundle/index.css on
+   /procureflow/m pages only (the legacy bundle's own CSS has no source to edit). */
+
+/* New order item card: "Rate" and "GST %" sit side by side. Inputs default to ~20
+   characters wide, so neither could shrink and GST % was pushed off the card on
+   every phone. Let both share the row. */
+.mscope .qrow > .ratefld {
+	min-width: 0;
+}
+.mscope .ratefld input {
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+}
+
+/* Screens with the floating "+ New" button: leave room so the last row isn't
+   hidden under the button when scrolled to the end. */
+.mscope .body:has(~ .fab) {
+	padding-bottom: calc(150px + env(safe-area-inset-bottom));
+}
+
+/* Searchable pickers: keep long values clear of the × clear button. */
+.mscope .swrap .inp {
+	padding-right: 34px;
+}
+
+/* Home: while the install / approval-alerts card is showing, let the page scroll
+   past it instead of the card covering the last tiles. */
+html.pf-has-card .mscope .body {
+	padding-bottom: calc(230px + env(safe-area-inset-bottom));
+}

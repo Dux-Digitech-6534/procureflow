@@ -16,6 +16,7 @@ export const API = {
 	applyAction: 'procureflow.react_api.apply_action',
 	cancelDoc: 'procureflow.react_api.cancel_doc',
 	amendDoc: 'procureflow.react_api.amend_doc',
+	deleteDoc: 'procureflow.react_api.delete_doc',
 	setPoStatus: 'procureflow.react_api.set_po_status',
 	pendingApprovals: 'procureflow.react_api.pending_approvals',
 	receivablePos: 'procureflow.react_api.receivable_pos',
@@ -92,6 +93,9 @@ export interface DocActionState {
 	transitions: string[];
 	can_cancel: boolean;
 	can_amend: boolean;
+	can_delete: boolean;
+	/** Material Request only: this user may edit it even though it has left Draft. */
+	can_edit?: boolean;
 }
 
 export interface MrDetail extends DocActionState {
@@ -267,11 +271,12 @@ export interface PoTaxRow {
 	amount: number;
 }
 
-export type AdditionalChargeType = 'Freight' | 'Labour';
+export type AdditionalChargeType = 'Freight and Forwarding Charges' | 'Labour Rate' | 'Other Charges';
 
 export interface PoAdditionalCharge {
 	charge_type: AdditionalChargeType | '';
 	amount: number;
+	gst_percent: number;
 	remark: string | null;
 }
 
@@ -284,6 +289,7 @@ export interface PoDetail extends DocActionState {
 	company: string | null;
 	tax_type: string | null;
 	remark: string | null;
+	terms: string | null;
 	receiver: string | null;
 	receiver_name: string | null;
 	receiver_mobile: string | null;
@@ -368,6 +374,7 @@ export interface PoReceiptItem {
 	ordered: number;
 	received: number;
 	pending: number;
+	max_qty?: number;
 }
 
 export interface PoReceiptItems {

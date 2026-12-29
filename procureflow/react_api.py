@@ -99,6 +99,55 @@ def _default_workflow_state(doctype):
     return wf.states[0].state if wf.states else None
 
 
+_MR_UNAPPROVED_STATES = (MR_DRAFT_STATE, MR_PENDING_STATE, "Rejected")
+_PO_UNAPPROVED_STATES = ("Draft", "Pending", "Rejected")
+_MR_MANAGER_ROLES = {"Administrator", "System Manager", "Purchase Manager"}
+
+
+def _approver_can_modify_mr(doc):
+    """Before approval, a Material Request may be edited or deleted by the people
+    who could approve it: its project's approver (project_wise_mr_approval rules —
+    mapped approver or Purchase Officer) or a manager. Approved requests never."""
+    if getattr(doc, "doctype", None) != "Material Request" or doc.docstatus != 0:
+        return False
+    if doc.get("workflow_state") not in _MR_UNAPPROVED_STATES:
+        return False
+    roles = set(frappe.get_roles())
+    if roles & _MR_MANAGER_ROLES:
+        return True
+    if "Material Request Approval" not in roles:
+        return False
+    try:
+        from project_wise_mr_approval.api import can_user_approve_mr_doc
+    except Exception:
+        return True
+    try:
+        return bool(can_user_approve_mr_doc(doc))
+    except Exception:
+        return False
+
+
+def _is_unapproved(doc):
+    if doc.docstatus != 0:
+        return False
+    if doc.doctype == "Material Request":
+        return doc.get("workflow_state") in _MR_UNAPPROVED_STATES
+    if doc.doctype == "Purchase Order":
+        return doc.get("workflow_state") in _PO_UNAPPROVED_STATES
+    return False
+
+
+def _can_delete(doc):
+    """Cancelled docs, and MRs/POs that are not approved yet (Draft / Pending /
+    Rejected), may be deleted — by anyone with Frappe delete rights, or, for a
+    Material Request, by its project's approver."""
+    if not (doc.docstatus == 2 or _is_unapproved(doc)):
+        return False
+    if frappe.has_permission(doc.doctype, "delete", doc):
+        return True
+    return _is_unapproved(doc) and _approver_can_modify_mr(doc)
+
+
 def _doc_action_state(doc):
     """Live, permission-checked actions for THIS user on a single doc:
     the available workflow transitions (resolved via get_transitions, which
@@ -120,18 +169,20 @@ def _doc_action_state(doc):
     can_amend = bool(
         doc.docstatus == 2 and not already_amended and frappe.has_permission(doc.doctype, "amend", doc)
     )
-    # A cancelled doc (docstatus 2) can be permanently deleted. A Purchase Order
-    # still in Draft or Rejected (docstatus 0 — never submitted, so nothing to
-    # cancel) can be deleted outright too. Both are permission-checked.
-    deletable_draft_po = bool(
-        doc.docstatus == 0
-        and doc.doctype == "Purchase Order"
-        and doc.get("workflow_state") in ("Draft", "Rejected")
-    )
-    can_delete = bool(
-        (doc.docstatus == 2 or deletable_draft_po) and frappe.has_permission(doc.doctype, "delete", doc)
-    )
-    return {"transitions": transitions, "can_cancel": can_cancel, "can_amend": can_amend, "can_delete": can_delete}
+    state = {
+        "transitions": transitions,
+        "can_cancel": can_cancel,
+        "can_amend": can_amend,
+        "can_delete": _can_delete(doc),
+    }
+    if doc.doctype == "Material Request":
+        # Past Draft but not approved yet: the project's approver may still edit it.
+        state["can_edit"] = bool(
+            doc.docstatus == 0
+            and doc.get("workflow_state") in (MR_PENDING_STATE, "Rejected")
+            and _approver_can_modify_mr(doc)
+        )
+    return state
 
 
 def _company():
@@ -255,6 +306,9 @@ def save_material_request(data):
             frappe.throw(_("This Material Request is already submitted and cannot be edited."))
     else:
         doc = frappe.new_doc("Material Request")
+    # An approver editing a request that is already waiting for approval only saves
+    # changes — "submit" must never push it through the next workflow step (Approve).
+    already_pending = bool(name) and doc.get("workflow_state") == MR_PENDING_STATE
 
     # Mandatory fields (match the desk form). Category is always needed (it scopes
     # the item picker); Project + Required-by + per-line qty are enforced when
@@ -274,7 +328,11 @@ def save_material_request(data):
 
     doc.material_request_type = MR_TYPE
     doc.company = _company()
-    doc.transaction_date = nowdate()
+    # The request date is when it was raised: set it for a new request only. Re-stamping
+    # it on every edit made any older request whose Required-by date has passed
+    # impossible to save ("Required By cannot be before Transaction Date").
+    if not name or not doc.get("transaction_date"):
+        doc.transaction_date = nowdate()
     doc.schedule_date = data.get("schedule_date") or nowdate()
     doc.custom_category = data.get("category")
     doc.custom_select_project_ = project
@@ -322,7 +380,7 @@ def save_material_request(data):
 
     doc.save()
 
-    if submit:
+    if submit and not already_pending:
         # Resolve the live "send for approval" transition (Draft -> Pending
         # Approval) honouring the user's roles. If the user cannot send for
         # approval (no forward transition), DO NOT throw — that would roll back
@@ -583,8 +641,9 @@ def save_tolerance(enabled, pct):
     if not _can_manage_settings():
         frappe.throw(_("Only a System Manager or Settings Manager can change the over-receipt tolerance."), frappe.PermissionError)
     p = flt(pct)
-    if p < 0 or p > 100:
-        frappe.throw(_("Tolerance must be between 0 and 100%."))
+    # 1,000,000% is the site's "no upper limit" setting (receive any quantity).
+    if p < 0 or p > 1000000:
+        frappe.throw(_("Tolerance must be between 0% and 1,000,000%."))
     doc = frappe.get_single(TOLERANCE_DOCTYPE)
     doc.enable_global_tolerance = 1 if cint(enabled) else 0
     doc.global_tolerance_percentage = p
@@ -1115,9 +1174,10 @@ def save_purchase_order(data):
     if company_master:
         doc.custom_test_company_ = company_master
     doc.custom_remark = data.get("remark")
-    # One or more one-time order charges (Freight / Labour) — see
-    # purchase_tax._apply_freight_labour_charges, which sums these by type and
-    # folds them into grand_total via the taxes table on doc.save() below.
+    # One or more one-time order charges (Freight and Forwarding Charges /
+    # Labour Rate / Other Charges), each optionally with its own GST % — see
+    # purchase_tax._apply_additional_charges, which folds them into
+    # grand_total via the taxes table on doc.save() below.
     doc.set("custom_additional_charges", [])
     for charge in data.get("additional_charges", []) or []:
         amount = flt(charge.get("amount"))
@@ -1127,6 +1187,7 @@ def save_purchase_order(data):
                 {
                     "charge_type": charge.get("charge_type"),
                     "amount": amount,
+                    "gst_percent": flt(charge.get("gst_percent")),
                     "remark": charge.get("remark"),
                 },
             )
@@ -1308,7 +1369,12 @@ def po_detail(name):
         "tax_type": doc.get("custom_tax_type"),
         "remark": doc.custom_remark,
         "additional_charges": [
-            {"charge_type": c.charge_type, "amount": flt(c.amount), "remark": c.get("remark")}
+            {
+                "charge_type": c.charge_type,
+                "amount": flt(c.amount),
+                "gst_percent": flt(c.get("gst_percent")),
+                "remark": c.get("remark"),
+            }
             for c in doc.get("custom_additional_charges", [])
         ],
         "rejection_remark": doc.get("custom_rejection_remark"),
@@ -1418,23 +1484,22 @@ def _hide_amended_originals(doctype, rows):
 
 @frappe.whitelist()
 def delete_doc(doctype, name):
-    """Permanently delete a CANCELLED MR/PO/PR (docstatus 2), OR a Purchase Order
-    still in Draft/Rejected (docstatus 0 — never submitted, nothing to cancel).
-    Respects frappe delete perms. Any other submitted doc must be cancelled first
-    (matching ERPNext's own rule)."""
+    """Permanently delete a CANCELLED MR/PO/PR (docstatus 2), OR an MR/PO that is
+    not approved yet (Draft / Pending / Rejected — never submitted, nothing to
+    cancel). Respects frappe delete perms; a Material Request's project approver
+    may also delete it before approval. Any other submitted doc must be cancelled
+    first (matching ERPNext's own rule)."""
     if doctype not in ("Material Request", "Purchase Order", "Purchase Receipt"):
         frappe.throw(_("Unsupported document type."))
     doc = frappe.get_doc(doctype, name)
-    is_draft_po = bool(
-        doctype == "Purchase Order"
-        and doc.docstatus == 0
-        and doc.get("workflow_state") in ("Draft", "Rejected")
-    )
-    if doc.docstatus != 2 and not is_draft_po:
-        frappe.throw(_("Only a cancelled document — or a Draft/Rejected Purchase Order — can be deleted. Cancel it first."))
-    if not frappe.has_permission(doctype, "delete", doc):
+    if not (doc.docstatus == 2 or _is_unapproved(doc)):
+        frappe.throw(_("Only a cancelled document, or one that is not approved yet, can be deleted. Cancel it first."))
+    if frappe.has_permission(doctype, "delete", doc):
+        frappe.delete_doc(doctype, name)
+    elif _is_unapproved(doc) and _approver_can_modify_mr(doc):
+        frappe.delete_doc(doctype, name, ignore_permissions=True)
+    else:
         raise frappe.PermissionError(_("You are not permitted to delete this document."))
-    frappe.delete_doc(doctype, name)
     return {"deleted": True, "name": name}
 
 
@@ -2307,6 +2372,31 @@ def user_info():
         "company": company,
         "roles": roles,
     }
+
+
+VALUE_TRANSLATION_CONTEXT = "procureflow"
+
+
+@frappe.whitelist()
+def get_value_translations(lang="hi"):
+    """{stored English value: display text} for the mobile app's Hindi mode —
+    category / item / unit / project / supplier / role names etc. Read from the
+    standard Translation list (Desk → Translation), so a new value gets its Hindi
+    name by adding a row there, no code change. Rows with context "procureflow"
+    win over context-less ones; rows with any other context are ignored."""
+    rows = frappe.get_all(
+        "Translation",
+        filters={"language": lang or "hi"},
+        fields=["source_text", "translated_text", "context"],
+        limit_page_length=0,
+    )
+    out = {}
+    for row in sorted(rows, key=lambda r: r.context == VALUE_TRANSLATION_CONTEXT):
+        if row.context and row.context != VALUE_TRANSLATION_CONTEXT:
+            continue
+        if row.source_text and row.translated_text:
+            out[row.source_text] = row.translated_text
+    return out
 
 
 # --- Mobile screen-access policy: which ROLES unlock which screens ------------

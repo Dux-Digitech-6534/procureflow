@@ -57,6 +57,12 @@ doc_events = {
             'procureflow.api.copy_receipt_from_material_request',
         ],
         'before_submit': 'procureflow.signature_api.set_purchase_order_company_signature',
+        # In-app + phone push alert to PO Approvers when an order goes to "Pending".
+        'on_update': 'procureflow.approval_alerts.purchase_order_on_update',
+    },
+    # In-app + phone push alert to the project's MR approvers on "Pending Approval".
+    'Material Request': {
+        'on_update': 'procureflow.approval_alerts.material_request_on_update',
     },
     'Purchase Receipt': {
         # A receipt's GST must mirror its source PO — ERPNext otherwise re-applies

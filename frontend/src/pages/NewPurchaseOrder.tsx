@@ -45,10 +45,11 @@ interface Line {
 interface ChargeRow {
 	charge_type: AdditionalChargeType | '';
 	amount: string;
+	gst: string;
 	remark: string;
 }
 
-const CHARGE_TYPES: AdditionalChargeType[] = ['Freight', 'Labour'];
+const CHARGE_TYPES: AdditionalChargeType[] = ['Freight and Forwarding Charges', 'Labour Rate', 'Other Charges'];
 
 const num = (s: string | number | null | undefined) => Number(s) || 0;
 const round = (n: number, d = 2) => {
@@ -63,6 +64,23 @@ const bankersRound = (x: number) => {
 	if (Math.abs(x - floor - 0.5) < 1e-9) return floor % 2 === 0 ? floor : floor + 1;
 	return Math.round(x);
 };
+
+// Terms & Conditions are stored server-side as one <div>line</div> per line (see
+// react_api.py's DEFAULT_PO_TERMS_HTML) so the print format shows the text exactly
+// as written. Convert to/from plain lines for a plain textarea here.
+const termsToText = (html: string | null | undefined) =>
+	(html ?? '')
+		.split(/<\/div>/i)
+		.map((s) => s.replace(/<div>/gi, '').trim())
+		.filter(Boolean)
+		.join('\n');
+const textToTerms = (text: string) =>
+	text
+		.split('\n')
+		.map((s) => s.trim())
+		.filter(Boolean)
+		.map((s) => `<div>${s}</div>`)
+		.join('');
 
 export function NewPurchaseOrder() {
 	const { id } = useParams();
@@ -98,6 +116,7 @@ export function NewPurchaseOrder() {
 	const [taxType, setTaxType] = useState('');
 	const [requiredBy, setRequiredBy] = useState('');
 	const [remark, setRemark] = useState('');
+	const [terms, setTerms] = useState('');
 	const [receiver, setReceiver] = useState('');
 	const [charges, setCharges] = useState<ChargeRow[]>([]);
 	const [lines, setLines] = useState<Line[]>([]);
@@ -112,7 +131,8 @@ export function NewPurchaseOrder() {
 
 	useEffect(() => {
 		if (!isEdit && ctx && !requiredBy) setRequiredBy(ctx.today);
-	}, [ctx, isEdit, requiredBy]);
+		if (!isEdit && ctx && !terms) setTerms(termsToText(ctx.default_terms));
+	}, [ctx, isEdit, requiredBy, terms]);
 
 	useEffect(() => {
 		if (!isEdit && mrParam && !mrPulled) {
@@ -123,18 +143,22 @@ export function NewPurchaseOrder() {
 	}, [isEdit, mrParam, mrPulled]);
 
 	useEffect(() => {
-		if (isEdit && detail && !seeded) {
+		if (isEdit && detail && ctx && !seeded) {
 			setSupplier(detail.supplier ?? '');
 			setProject(detail.project ?? '');
 			setCategory(detail.category ?? '');
 			setTaxType(detail.tax_type ?? '');
 			setRequiredBy(detail.schedule_date ?? '');
 			setRemark(detail.remark ?? '');
+			// Old POs saved before this field was wired up have no terms of their own
+			// yet — fall back to the current default so they aren't left blank.
+			setTerms(termsToText(detail.terms || ctx.default_terms));
 			setReceiver(detail.receiver ?? '');
 			setCharges(
 				detail.additional_charges.map((c) => ({
 					charge_type: c.charge_type,
 					amount: String(c.amount ?? ''),
+					gst: c.gst_percent ? String(c.gst_percent) : '',
 					remark: c.remark ?? '',
 				})),
 			);
@@ -158,7 +182,7 @@ export function NewPurchaseOrder() {
 			);
 			setSeeded(true);
 		}
-	}, [isEdit, detail, seeded]);
+	}, [isEdit, detail, ctx, seeded]);
 
 	const itemsRes = useFrappeGetCall<{ message: ItemOption[] }>(
 		API.itemSearch,
@@ -277,7 +301,7 @@ export function NewPurchaseOrder() {
 	}
 
 	function addCharge() {
-		setCharges((cs) => [...cs, { charge_type: '', amount: '', remark: '' }]);
+		setCharges((cs) => [...cs, { charge_type: '', amount: '', gst: '', remark: '' }]);
 	}
 	function setCharge(i: number, patch: Partial<ChargeRow>) {
 		setCharges((cs) => cs.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
@@ -289,17 +313,25 @@ export function NewPurchaseOrder() {
 	const isNoGst = taxType === NONE;
 	const net = lines.reduce((s, l) => s + num(l.qty) * num(l.rate), 0);
 	const gstTotal = isNoGst ? 0 : lines.reduce((s, l) => s + (num(l.qty) * num(l.rate) * num(l.gst)) / 100, 0);
-	// Freight/Labour: one or more flat, one-time entries for the whole order —
-	// no GST of their own, summed by type and added straight into the grand
-	// total (mirrors the server's purchase_tax._apply_freight_labour_charges).
+	// Additional charges (Freight and Forwarding Charges / Labour Rate / Other
+	// Charges): one or more flat, one-time entries for the whole order, each
+	// optionally carrying its OWN GST % — mirrors the server's
+	// purchase_tax._apply_additional_charges (base totals shown by type below;
+	// GST is combined into one line since it can differ per row/type).
 	const chargeTotalsByType = useMemo(() => {
-		const totals: Record<string, number> = { Freight: 0, Labour: 0 };
+		const totals: Record<string, number> = {};
+		for (const t of CHARGE_TYPES) totals[t] = 0;
 		for (const c of charges) {
 			if (c.charge_type) totals[c.charge_type] = (totals[c.charge_type] ?? 0) + num(c.amount);
 		}
 		return totals;
 	}, [charges]);
-	const extraCharges = chargeTotalsByType.Freight + chargeTotalsByType.Labour;
+	const chargeBaseTotal = useMemo(() => charges.reduce((s, c) => s + num(c.amount), 0), [charges]);
+	const chargeGstTotal = useMemo(
+		() => charges.reduce((s, c) => s + (num(c.amount) * num(c.gst)) / 100, 0),
+		[charges],
+	);
+	const extraCharges = chargeBaseTotal + chargeGstTotal;
 	const grand = net + gstTotal + extraCharges;
 	// Round-off to whole rupees. For a saved (read-only) PO show the server's
 	// authoritative rounded_total/rounding_adjustment; for an editable/new PO
@@ -341,10 +373,16 @@ export function NewPurchaseOrder() {
 				tax_type: taxType || null,
 				schedule_date: requiredBy || null,
 				remark,
+				terms: textToTerms(terms),
 				receiver: receiver || null,
 				additional_charges: charges
 					.filter((c) => c.charge_type && num(c.amount) > 0)
-					.map((c) => ({ charge_type: c.charge_type, amount: num(c.amount), remark: c.remark || null })),
+					.map((c) => ({
+						charge_type: c.charge_type,
+						amount: num(c.amount),
+						gst_percent: num(c.gst),
+						remark: c.remark || null,
+					})),
 				submit_for_approval: strict,
 				items: lines.map((l) => ({
 					item_code: l.item_code,
@@ -478,14 +516,15 @@ export function NewPurchaseOrder() {
 						</button>
 					</>
 				)}
-				{isEdit && detail && !editable && (
+				{isEdit && detail && (
 					<DocLifecycleActions
 						doctype="Purchase Order"
 						name={detail.name}
 						noun="order"
-						transitions={detail.transitions}
+						transitions={editable ? [] : detail.transitions}
 						canCancel={detail.can_cancel}
 						canAmend={detail.can_amend}
+						canDelete={detail.can_delete}
 						onChanged={() => void detailRes.mutate()}
 						basePath="/purchase-orders"
 					/>
@@ -703,13 +742,25 @@ export function NewPurchaseOrder() {
 							</div>
 							{charges.length === 0 && (
 								<div className="t2" style={{ marginBottom: 10 }}>
-									Freight, labour — one-time charges for the whole order, not per item.
+									Freight, labour, other charges — one-time for the whole order, not per item. Add a GST % only if that charge itself is taxed.
+								</div>
+							)}
+							{charges.length > 0 && (
+								<div
+									style={{ display: 'grid', gridTemplateColumns: '160px 90px 60px 100px 1fr 28px', gap: 8, marginBottom: 4, fontSize: 11, color: 'var(--fg-4)', textTransform: 'uppercase' }}
+								>
+									<span>Type</span>
+									<span>Amount</span>
+									<span>GST %</span>
+									<span className="r">Total amount</span>
+									<span>Remark</span>
+									<span />
 								</div>
 							)}
 							{charges.map((c, i) => (
 								<div
 									key={i}
-									style={{ display: 'grid', gridTemplateColumns: '150px 150px 1fr 28px', gap: 8, marginBottom: 8, alignItems: 'center' }}
+									style={{ display: 'grid', gridTemplateColumns: '160px 90px 60px 100px 1fr 28px', gap: 8, marginBottom: 8, alignItems: 'center' }}
 								>
 									<SelectInput
 										value={c.charge_type}
@@ -727,6 +778,15 @@ export function NewPurchaseOrder() {
 										placeholder="0.00"
 										onChange={(e) => setCharge(i, { amount: e.target.value })}
 									/>
+									<input
+										className="inp mono"
+										value={c.gst}
+										disabled={readOnly}
+										inputMode="decimal"
+										placeholder="0"
+										onChange={(e) => setCharge(i, { gst: e.target.value })}
+									/>
+									<span className="amt">{fmtMoney(num(c.amount) * (1 + num(c.gst) / 100), 'INR')}</span>
 									<input
 										className="inp"
 										value={c.remark}
@@ -748,6 +808,11 @@ export function NewPurchaseOrder() {
 									<Icon name="plus" size={13} /> Add charge
 								</button>
 							)}
+						</div>
+						<div style={{ padding: '0 18px 18px' }}>
+							<Field label="Terms & conditions" hint="Printed on the order. One term per line.">
+								<TextArea value={terms} onChange={setTerms} rows={5} disabled={readOnly} placeholder="Terms & conditions…" />
+							</Field>
 						</div>
 				</section>
 				</div>
@@ -775,16 +840,19 @@ export function NewPurchaseOrder() {
 								<span className="v">{fmtMoney(b.v, 'INR')}</span>
 							</div>
 						))}
-						{chargeTotalsByType.Freight > 0 && (
-							<div className="taxrow">
-								<span className="k">Freight charges</span>
-								<span className="v">{fmtMoney(chargeTotalsByType.Freight, 'INR')}</span>
-							</div>
+						{CHARGE_TYPES.map(
+							(t) =>
+								chargeTotalsByType[t] > 0 && (
+									<div className="taxrow" key={t}>
+										<span className="k">{t}</span>
+										<span className="v">{fmtMoney(chargeTotalsByType[t], 'INR')}</span>
+									</div>
+								),
 						)}
-						{chargeTotalsByType.Labour > 0 && (
+						{chargeGstTotal > 0 && (
 							<div className="taxrow">
-								<span className="k">Labour charges</span>
-								<span className="v">{fmtMoney(chargeTotalsByType.Labour, 'INR')}</span>
+								<span className="k">GST on additional charges</span>
+								<span className="v">{fmtMoney(chargeGstTotal, 'INR')}</span>
 							</div>
 						)}
 						{Math.abs(roundOff) >= 0.005 && (

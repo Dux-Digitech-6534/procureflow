@@ -5,8 +5,12 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="theme-color" content="#5c4de6" />
 		<title>ProcureFlow · DUX Digitech</title>
-		{% if is_legacy_mobile %}<script type="module" crossorigin src="/assets/procureflow/mobile_legacy/index.js"></script>
-		<link rel="stylesheet" crossorigin href="/assets/procureflow/mobile_legacy/index.css">{% else %}<script type="module" crossorigin src="/assets/procureflow/frontend/assets/index-Cvt1ZuPv.js"></script>
+		{% if is_legacy_bundle %}{% if is_mobile_app %}<link rel="manifest" href="/assets/procureflow/pwa/manifest.json?v=20260928-perms-layout-b">
+		<link rel="apple-touch-icon" href="/assets/procureflow/pwa/icon-192.png">
+		<script src="/assets/procureflow/pwa/pwa.js?v=20260928-perms-layout-b"></script>
+		{% endif %}<script type="module" crossorigin src="/assets/procureflow/legacy_bundle/index.js?v=20260928-perms-layout-b"></script>
+		<link rel="stylesheet" crossorigin href="/assets/procureflow/legacy_bundle/index.css">{% if is_mobile_app %}
+		<link rel="stylesheet" href="/assets/procureflow/pwa/mobile-fixes.css?v=20260928-perms-layout-b">{% endif %}{% else %}<script type="module" crossorigin src="/assets/procureflow/frontend/assets/index-CmdCitJe.js"></script>
 		<link rel="stylesheet" crossorigin href="/assets/procureflow/frontend/assets/index-qoBoc_-R.css">{% endif %}
 	</head>
 	<body>
